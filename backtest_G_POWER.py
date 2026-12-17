@@ -1,6 +1,6 @@
-"""G_POWER Backtest V9.3 - Dow Trend Lock + ห้ามซ้ำ Wave หลัง SL + SL โครงสร้าง
+"""G_POWER Backtest V9.5 - Dow Trend Lock + ห้ามซ้ำ Wave หลัง SL + SL โครงสร้าง
 รันใน Render Shell: python backtest_G_POWER.py --days 30
-ต้องใช้คู่กับ strategy_G_POWER.py V9.3
+ต้องใช้คู่กับ strategy_G_POWER.py V9.5
 """
 import ccxt, pandas as pd, json, sys
 from pathlib import Path
@@ -65,11 +65,12 @@ def run_bt(symbol, days=30, capital=40.0):
     trend4h_by_idx = {}
     for idx_4h in range(len(df_4h)):
         swings_up_to = [s for s in swings_4h_full if s["idx"] <= idx_4h]
-        trend4h_by_idx[idx_4h] = st.get_dow_trend_4h(swings_up_to) if len(swings_up_to)>=4 else "UNKNOWN"
+        trend4h_by_idx[idx_4h] = st.get_dow_trend_4h(swings_up_to, df_4h.iloc[:idx_4h+1])
 
     bal = capital; trades = []; pos = None
     wave_counts = {}  # (cycle_id, wave) -> จำนวนไม้ที่เปิดแล้วใน Wave นี้
-    last_sl_key = None  # (cycle_id, wave, side) ที่เพิ่งโดน SL ไป -> ห้ามเปิดซ้ำ
+    last_sl_key = None
+    last_exit_i = -999; last_exit_price = 0  # (cycle_id, wave, side) ที่เพิ่งโดน SL ไป -> ห้ามเปิดซ้ำ
     # Map 15m -> 1h / 4h index โดยใช้เวลา
     df_1h_times = list(df_1h["time"]); df_4h_times = list(df_4h["time"])
     for i in range(2, len(df)):
@@ -94,15 +95,19 @@ def run_bt(symbol, days=30, capital=40.0):
                 # Risk 2% ต่อไม้: PnL = bal * 0.02 * (pnl_pct / sl_pct)
                 sl_pct_used = abs(pos["entry"]-pos["sl"])/pos["entry"] if pos["entry"]!=0 else c["sl_pct"]
                 if sl_pct_used==0: sl_pct_used = c["sl_pct"]
-                pnl = bal * 0.02 * (pnl_pct / sl_pct_used) if pnl_pct!=0 else 0
+                pnl = bal * 0.02 * (pnl_pct / max(sl_pct_used, c.get("sl_pct_min", 0.004))) if pnl_pct!=0 else 0
                 bal += pnl
                 trades.append({"symbol": symbol, "side": pos["side"], "wave": pos["wave"], "cycle": pos["cycle"], "dow4h": pos["dow4h"], "entry": pos["entry"], "exit": price, "exit_reason": exit_reason, "pnl_pct": round(pnl_pct*100,2), "pnl_usd": round(pnl,2), "bal": round(bal,2), "time": str(t), "sl": pos["sl"], "tp": pos["tp"]})
                 if exit_reason=="SL":
                     last_sl_key = (pos["cycle"], pos["wave"], pos["side"])
+                last_exit_i = i; last_exit_price = price
                 pos = None
         # --- ว่าง: เช็คเข้า ---
         if not pos:
             if wave is None: continue
+            if dow4h == "UNKNOWN": continue
+            # V9.5 COOLDOWN: 8 แท่ง 15m (2 ชม.) ถ้าราคายังแถวราคาเดิม 0.5%
+            if i - last_exit_i < 8 and last_exit_price and abs(price-last_exit_price)/last_exit_price < 0.005: continue
             # V9.3 Rule 1: Dow Trend Lock 4h
             trend = st.check_trend(curr, prev, dow_trend_4h=dow4h)
             side = "LONG" if trend["long"] else "SHORT" if trend["short"] else None
@@ -137,10 +142,10 @@ def run_bt(symbol, days=30, capital=40.0):
     winrate = len(wins)/len(trades)*100 if trades else 0
     avg_win = sum(t["pnl_usd"] for t in wins)/len(wins) if wins else 0
     avg_loss = sum(t["pnl_usd"] for t in losses)/len(losses) if losses else 0
-    return {"symbol": symbol, "days": days, "capital_start": capital, "capital_end": round(bal,2), "total_pnl": round(total_pnl,2), "trades": len(trades), "wins": len(wins), "losses": len(losses), "winrate_pct": round(winrate,1), "avg_win": round(avg_win,2), "avg_loss": round(avg_loss,2), "profit_factor": round(abs(sum(t["pnl_usd"] for t in wins)/sum(t["pnl_usd"] for t in losses)) if losses and sum(t["pnl_usd"] for t in losses)!=0 else 0,2), "config": {"ema": f"{c['ema_fast']}/{c['ema_slow']}", "adx_min": c["adx_min"], "version": "V9.3 DOW-LOCK"}, "trade_list": trades}
+    return {"symbol": symbol, "days": days, "capital_start": capital, "capital_end": round(bal,2), "total_pnl": round(total_pnl,2), "trades": len(trades), "wins": len(wins), "losses": len(losses), "winrate_pct": round(winrate,1), "avg_win": round(avg_win,2), "avg_loss": round(avg_loss,2), "profit_factor": round(abs(sum(t["pnl_usd"] for t in wins)/sum(t["pnl_usd"] for t in losses)) if losses and sum(t["pnl_usd"] for t in losses)!=0 else 0,2), "config": {"ema": f"{c['ema_fast']}/{c['ema_slow']}", "adx_min": c["adx_min"], "version": "V9.5 DOW-STRICT"}, "trade_list": trades}
 
 def format_bt_msg(out):
-    lines=["📊 BT V9.3 Dow Trend Lock (15m MEXC Perp)"]
+    lines=["📊 BT V9.5 Dow Strict (15m MEXC Perp)"]
     for sym in ["btc","gold"]:
         r=out[sym]
         lines.append(f"\n{'BTC' if sym=='btc' else 'GOLD'} {r['days']} วัน: {r['trades']} ไม้ Win {r['winrate_pct']}%")
@@ -155,7 +160,7 @@ if __name__ == "__main__":
     days = int(sys.argv[sys.argv.index("--days")+1]) if "--days" in sys.argv else 30
     out = {}
     for sym in ["btc","gold"]:
-        print(f"BT {sym} {days} วัน V9.3...")
+        print(f"BT {sym} {days} วัน V9.5...")
         out[sym] = run_bt(sym, days)
         r = out[sym]
         print(f"  {sym}: {r['trades']} ไม้ Win {r['winrate_pct']}% PnL ${r['total_pnl']:+.2f} ทุน ${r['capital_start']} -> ${r['capital_end']} PF {r['profit_factor']}")
