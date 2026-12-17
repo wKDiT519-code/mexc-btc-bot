@@ -1,4 +1,4 @@
-"""G_POWER Backtest V9.6 PROTOTYPE - Breakout+Retest 1h (Backtest อย่างเดียว ไม่แตะตัวจริง)
+"""G_POWER Backtest V9.6.1 PROTOTYPE - Breakout+Retest 1h (Backtest อย่างเดียว ไม่แตะตัวจริง)
 รันใน Render Shell: python backtest_G_POWER_V96.py --days 30
 จุดเข้าใหม่:
 - Bias 1h: EMA12>EMA36 และราคา>EMA36 = มอง LONG / กลับกัน SHORT (ไม่มี Dow4h ประตูแข็ง ไม่มี Wave Quota)
@@ -7,7 +7,7 @@
 - Trigger: Pattern 15m ตรงทิศ + DI ฝั่งเข้าชนะ
 - SL ใต้/เหนือจุด Retest (ขั้นต่ำ BTC0.4% GOLD0.3% สูงสุดตาม config เดิม) TP = 2R คงที่
 """
-import ccxt, pandas as pd, json, sys
+import ccxt, pandas as pd, json, sys, time
 from pathlib import Path
 from strategy_G_POWER import Strategy_G_Power
 
@@ -18,12 +18,18 @@ SYMBOLS = {"btc": "BTC/USDT:USDT", "gold": "PAXG/USDT:USDT"}
 def fetch_klines(symbol, days=30):
     cache = DATA_DIR / f"klines_{symbol}_15m.json"
     ex = ccxt.mexc({"enableRateLimit": True})
-    limit = 1000; need = days * 96; all_rows = []; since = None
+    limit = 1000; need = days * 96
+    since = int((time.time() - (days + 1) * 86400) * 1000)
+    all_rows = []
     if cache.exists():
         try:
-            all_rows = json.loads(cache.read_text())
-            if all_rows: since = all_rows[-1][0] + 1
-        except Exception: all_rows = []
+            cached = json.loads(cache.read_text())
+            # ใช้ cache ได้เฉพาะเมื่อมันย้อนไปถึงวันที่ต้องการจริง
+            if cached and cached[0][0] <= since:
+                all_rows = [r for r in cached if r[0] >= since]
+                since = all_rows[-1][0] + 1 if all_rows else since
+        except Exception:
+            all_rows = []
     while len(all_rows) < need:
         ohlcv = ex.fetch_ohlcv(SYMBOLS[symbol], "15m", limit=limit, since=since)
         if not ohlcv: break
@@ -36,6 +42,7 @@ def fetch_klines(symbol, days=30):
     cache.write_text(json.dumps(all_rows))
     df = pd.DataFrame(all_rows, columns=["ts","open","high","low","close","volume"])
     df["time"] = pd.to_datetime(df["ts"], unit="ms")
+    print(f"  data {symbol}: {len(df)} แท่ง {df['time'].iloc[0]} ถึง {df['time'].iloc[-1]}")
     return df
 
 def resample_tf(df_15m, tf="1h"):
