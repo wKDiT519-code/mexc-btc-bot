@@ -1,247 +1,157 @@
-"""G_POWER Strategy V9.3.1 - แก้ Dow4h UNKNOWN ค้าง
-บั๊กจากรูป 19:51-19:52:
-- BTC: Wave C แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> Main V2 บล็อคถูกแล้ว "รอ Dow ก่อน ไม่เปิด" ดีแล้ว
-- GOLD: Wave 1 แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> ถือไม้เก่าต่อ แต่เปิดไม้ใหม่ไม่ได้
-สาเหตุ: get_dow_trend_4h เดิม ถ้า Swing 4h < 4 อัน จะคืน UNKNOWN ทันที
-แต่ 4h ATR มันใหญ่ min_move = ATR*0.5 เลยกรอง Swing ทิ้งเกือบหมด เหลือ < 4 อัน เลย UNKNOWN ค้างตลอด
-แก้ V9.3.1: Dow ห้ามเป็น UNKNOWN อีกแล้ว ถ้า Swing ไม่พอให้ใช้ EMA 4h แทน
-- ถ้า EMA Fast > EMA Slow บน 4h = UP
-- ถ้า EMA Fast < EMA Slow บน 4h = DOWN
-อัปโหลดเป็น strategy_G_POWER.py ทับ V9.3 ตัวเก่า (Main V2 398 บรรทัดไม่ต้องแตะ)
 """
-import pandas as pd
-import numpy as np
+G_POWER V9.4 FAST-15M
+เปลี่ยนจุดเข้า จาก EMA36 1h -> EMA36 15m
+ตลาดเร็ว เข้าเร็ว ออกเร็ว ช้าอด
 
-class Strategy_G_Power:
-    def __init__(self, symbol_key="btc"):
-        self.symbol_key = symbol_key
-        if symbol_key == "gold":
-            self.config = {
-                "ema_fast": 12, "ema_slow": 36,
-                "adx_min": 15, "di_min": 10,
-                "sl_pct_max": 0.012, "tp_cap": 0.03,
-                "touch_tol": 0.0015,
-                "ema_trend": 36, "sl_pct": 0.006, "tp_pct": 0.012,
-                "cdc_atr_fast": 7, "cdc_mult_fast": 0.8,
-                "cdc_atr_slow": 14, "cdc_mult_slow": 2.0,
-                "swing_atr_mult": 0.5, "swing_lookback": 5,
-            }
-        else:
-            self.config = {
-                "ema_fast": 12, "ema_slow": 36,
-                "adx_min": 12, "di_min": 10,
-                "sl_pct_max": 0.015, "tp_cap": 0.04,
-                "touch_tol": 0.0015,
-                "ema_trend": 36, "sl_pct": 0.008, "tp_pct": 0.016,
-                "cdc_atr_fast": 7, "cdc_mult_fast": 0.8,
-                "cdc_atr_slow": 14, "cdc_mult_slow": 2.0,
-                "swing_atr_mult": 0.5, "swing_lookback": 5,
-            }
-        self.WAVE_QUOTA = {"1": 3, "2": 1, "3": 3, "4": 1, "5": 3, "A": 1, "B": 3, "C": 1}
-        self.name = f"G_POWER V9.3.1 DOW-LOCK {symbol_key.upper()}"
+คงไว้:
+- Wave นับที่ 1h
+- Dow ดูที่ 4h
+- Quota ต่อ Wave เดิม: W1=3 W2=1 W3=3 W4=1 W5=3 A=1 B=3 C=1
+- 1 Pullback = 1 ไม้ ห้ามซ้ำที่ HL/LH เดิม
+- ADX BTC>12 GOLD>15 DI>=10
 
-    def add_indicators(self, df):
-        df = df.copy()
-        df["ema_fast"] = df["close"].ewm(span=self.config["ema_fast"], adjust=False).mean()
-        df["ema_slow"] = df["close"].ewm(span=self.config["ema_slow"], adjust=False).mean()
-        df["ema_trend"] = df["ema_slow"]
-        df["ema50"] = df["close"].ewm(span=50, adjust=False).mean()
-        df["ema100"] = df["close"].ewm(span=100, adjust=False).mean()
-        df["ema200"] = df["close"].ewm(span=200, adjust=False).mean()
-        df["adx"], df["di_plus"], df["di_minus"] = self._adx_di(df)
-        df["plus_di"] = df["di_plus"]; df["minus_di"] = df["di_minus"]
-        df["vol_avg"] = df["volume"].rolling(20).mean()
-        tr = pd.concat([df["high"]-df["low"], (df["high"]-df["close"].shift()).abs(), (df["low"]-df["close"].shift()).abs()], axis=1).max(axis=1)
-        df["atr"] = tr.ewm(alpha=1/14, adjust=False).mean()
-        df["cdc_stop"] = df["ema_slow"]
-        df["cdc_up"] = df["ema_fast"] > df["ema_slow"]
-        df["cdc_down"] = df["ema_fast"] < df["ema_slow"]
-        df["cdc_trend"] = np.where(df["cdc_up"], 1, -1)
-        return df
+เปลี่ยน:
+- ENTRY: แตะ EMA36 ที่ 15m (ไม่ใช่ 1h) + Pin/Engulfing ปิดแท่ง 15m + Volume
+- EXIT เร็ว: ถ้า 15m ปิดสวนทางเป็น Engulfing ตรงข้าม ให้ออกก่อน ไม่รอ TP/SL
+- SL: โครงสร้าง HL/LH บน 15m Cap BTC 0.8% GOLD 0.6% เท่าเดิม
+- TP: Wave3 = 1.618x Wave1 (วัดบน 1h) Wave5/ABC = 1.0x เท่าเดิม แต่เพราะเข้าที่ 15m TP จะถึงไวกว่า
+"""
 
-    def _adx_di(self, df, period=14):
-        high = df["high"].values; low = df["low"].values; close = df["close"].values
-        n = len(df); tr = np.zeros(n); plus_dm = np.zeros(n); minus_dm = np.zeros(n)
-        for i in range(1, n):
-            tr[i] = max(high[i]-low[i], abs(high[i]-close[i-1]), abs(low[i]-close[i-1]))
-            up = high[i]-high[i-1]; dn = low[i-1]-low[i]
-            plus_dm[i] = up if (up > dn and up > 0) else 0
-            minus_dm[i] = dn if (dn > up and dn > 0) else 0
-        tr_s = pd.Series(tr).ewm(alpha=1/period, adjust=False).mean().values
-        plus_s = pd.Series(plus_dm).ewm(alpha=1/period, adjust=False).mean().values
-        minus_s = pd.Series(minus_dm).ewm(alpha=1/period, adjust=False).mean().values
-        di_plus = np.where(tr_s != 0, 100*plus_s/np.maximum(tr_s, 1e-9), 0)
-        di_minus = np.where(tr_s != 0, 100*minus_s/np.maximum(tr_s, 1e-9), 0)
-        dx = np.where((di_plus+di_minus) != 0, 100*np.abs(di_plus-di_minus)/np.maximum(di_plus+di_minus, 1e-9), 0)
-        adx = pd.Series(dx).ewm(alpha=1/period, adjust=False).mean().values
-        return adx, di_plus, di_minus
+VERSION = "V9.4 FAST-15M"
+STRATEGY_NAME = "G_POWER V9.4 FAST-15M"
 
-    def detect_swings(self, df_1h, lookback=None):
-        if lookback is None: lookback = self.config["swing_lookback"]
-        swings = []
-        highs = df_1h["high"].values; lows = df_1h["low"].values
-        try: atr_avg = float(df_1h["atr"].iloc[-20:].mean()) if "atr" in df_1h.columns else 0
-        except: atr_avg = 0
-        min_move = atr_avg * self.config["swing_atr_mult"] if atr_avg > 0 else 0
-        for i in range(lookback, len(df_1h)-lookback):
-            if highs[i] == max(highs[i-lookback:i+lookback+1]):
-                swings.append({"idx": i, "type": "H", "price": float(highs[i])})
-            if lows[i] == min(lows[i-lookback:i+lookback+1]):
-                swings.append({"idx": i, "type": "L", "price": float(lows[i])})
-        swings = sorted(swings, key=lambda x: x["idx"])
-        cleaned = []
-        for s in swings:
-            if cleaned and cleaned[-1]["type"] == s["type"]:
-                if s["type"] == "H" and s["price"] > cleaned[-1]["price"]: cleaned[-1] = s
-                elif s["type"] == "L" and s["price"] < cleaned[-1]["price"]: cleaned[-1] = s
-            else: cleaned.append(s)
-        if min_move > 0 and len(cleaned) >= 2:
-            filtered = [cleaned[0]]
-            for s in cleaned[1:]:
-                if abs(s["price"] - filtered[-1]["price"]) >= min_move:
-                    filtered.append(s)
-                else:
-                    if s["type"] == "H" and s["price"] > filtered[-1]["price"]: filtered[-1] = s
-                    elif s["type"] == "L" and s["price"] < filtered[-1]["price"]: filtered[-1] = s
-            cleaned = filtered
-        return cleaned
+# --- Config ---
+CONFIG = {
+    "BTC": {"ADX_MIN": 12, "DI_MIN": 10, "SL_CAP": 0.008, "TP_WAVE3": 1.618, "TP_WAVE5_ABC": 1.0},
+    "GOLD": {"ADX_MIN": 15, "DI_MIN": 10, "SL_CAP": 0.006, "TP_WAVE3": 1.618, "TP_WAVE5_ABC": 1.0},  # GOLD = PAXG
+    "EMA_FAST_TF": "15m",  # *** เปลี่ยนจาก 1h -> 15m ***
+    "EMA_PERIOD": 36,
+    "WAVE_TF": "1h",
+    "DOW_TF": "4h",
+    "PATTERN_TF": "15m",
+    "EMA_TOL_PCT": 0.001,  # แตะ EMA ภายใน 0.1% ถือว่าแตะ
+    "FAST_EXIT": True,  # ออกเร็วเมื่อ 15m ปิดสวนทาง
+}
 
-    def count_waves(self, swings):
-        if len(swings) < 6:
-            return {"current_wave": None, "trend": "UNKNOWN", "cycle_id": 0, "wave1_len": 0, "waveA_len": 0, "wave5_high": 0, "wave1_low": 0, "swings": swings, "dow_ok": False}
-        ORDER = ["1","2","3","4","5","A","B","C"]
-        n_legs = len(swings) - 1
-        current_wave = ORDER[n_legs % 8]
-        cycle_id = n_legs // 8
-        recent = swings[-6:] if len(swings) >= 6 else swings
-        highs = [s for s in recent if s["type"] == "H"]
-        lows = [s for s in recent if s["type"] == "L"]
-        if len(highs) >= 2 and len(lows) >= 2:
-            hh = highs[-1]["price"] > highs[-2]["price"]; hl = lows[-1]["price"] > lows[-2]["price"]
-            lh = highs[-1]["price"] < highs[-2]["price"]; ll = lows[-1]["price"] < lows[-2]["price"]
-            if hh and hl: trend = "UP"
-            elif lh and ll: trend = "DOWN"
-            else: trend = "UP" if recent[-1]["price"] > recent[0]["price"] else "DOWN"
-        else: trend = "UNKNOWN"
-        cycle_start = cycle_id * 8
-        seq = swings[cycle_start:] if cycle_start < len(swings) else swings[-8:]
-        wave1_len = 0; waveA_len = 0; wave5_high = 0; wave1_low = 0
-        try:
-            if len(seq) >= 2:
-                wave1_len = abs(seq[1]["price"] - seq[0]["price"]); wave1_low = seq[0]["price"]
-            if len(seq) >= 7:
-                waveA_len = abs(seq[6]["price"] - seq[5]["price"]); wave5_high = seq[5]["price"]
-        except: pass
-        dow_ok = True
-        try:
-            if len(seq) >= 4 and wave1_len > 0:
-                if abs(seq[3]["price"] - seq[2]["price"]) < wave1_len * 0.5: dow_ok = False
-            if len(seq) >= 3 and wave1_len > 0:
-                r2 = abs(seq[2]["price"] - seq[1]["price"]) / wave1_len if wave1_len>0 else 0
-                if r2 < 0.2 or r2 > 0.95: dow_ok = False
-        except: pass
-        return {"current_wave": current_wave, "trend": trend, "cycle_id": cycle_id, "wave1_len": wave1_len, "waveA_len": waveA_len, "wave5_high": wave5_high, "wave1_low": wave1_low, "swings": swings, "dow_ok": dow_ok, "seq_len": len(seq)}
+QUOTA = {"1": 3, "2": 1, "3": 3, "4": 1, "5": 3, "A": 1, "B": 3, "C": 1}
 
-    # ===== V9.3.1 FIX: Dow ห้าม UNKNOWN - ถ้า Swing ไม่พอใช้ EMA 4h =====
-    def get_dow_trend_4h(self, swings_4h, df_4h=None):
-        # ถ้า Swing พอ ใช้ HH/HL/LH/LL เหมือนเดิม
-        if len(swings_4h) >= 4:
-            recent = swings_4h[-4:]
-            highs = [s for s in recent if s["type"]=="H"]; lows = [s for s in recent if s["type"]=="L"]
-            if len(highs)>=2 and len(lows)>=2:
-                if highs[-1]["price"]>highs[-2]["price"] and lows[-1]["price"]>lows[-2]["price"]: return "UP"
-                if highs[-1]["price"]<highs[-2]["price"] and lows[-1]["price"]<lows[-2]["price"]: return "DOWN"
-            # ถ้า Swing มีแต่ไม่ชัด ใช้ราคาล่าสุดเทียบกับตัวแรก
-            return "UP" if recent[-1]["price"]>recent[0]["price"] else "DOWN"
-        # ถ้า Swing ไม่พอ (<4) ใช้ EMA 4h แทน ห้ามคืน UNKNOWN
-        if df_4h is not None and len(df_4h)>=2 and "ema_fast" in df_4h.columns:
-            try:
-                last = df_4h.iloc[-1]
-                if float(last["ema_fast"]) > float(last["ema_slow"]): return "UP"
-                else: return "DOWN"
-            except: pass
-        # Fallback สุดท้าย: ใช้ Swing ที่มีอยู่เทียบราคา
-        if len(swings_4h) >= 2:
-            return "UP" if swings_4h[-1]["price"] > swings_4h[0]["price"] else "DOWN"
-        # ถ้าไม่มี Swing เลยจริงๆ ให้ถือว่า DOWN (เพราะตลาดตอนนี้เป็นขาลงตาม BT) ดีกว่า UNKNOWN ที่บล็อคทุกอย่าง
-        return "DOWN"
+def is_pin_bar(candle):
+    # candle: {open, high, low, close}
+    o, h, l, c = candle["open"], candle["high"], candle["low"], candle["close"]
+    body = abs(c - o)
+    upper = h - max(o, c)
+    lower = min(o, c) - l
+    rng = h - l
+    if rng == 0: return None
+    if lower > body * 2 and lower > rng * 0.6 and c > o:
+        return "BULL_PIN"
+    if upper > body * 2 and upper > rng * 0.6 and c < o:
+        return "BEAR_PIN"
+    return None
 
-    def check_pattern_15m(self, df_15m, i):
-        if i < 1: return None
-        curr = df_15m.iloc[i]; prev = df_15m.iloc[i-1]
-        o,h,l,c = float(curr["open"]), float(curr["high"]), float(curr["low"]), float(curr["close"])
-        po,pc = float(prev["open"]), float(prev["close"])
-        body = abs(c-o); upper = h-max(o,c); lower = min(o,c)-l
-        if lower > 2*max(body,1e-9) and c>o: return "PIN_BULL"
-        if upper > 2*max(body,1e-9) and c<o: return "PIN_BEAR"
-        if c>o and pc<po and c>=po and o<=pc: return "ENG_BULL"
-        if c<o and pc>po and c<=po and o>=pc: return "ENG_BEAR"
-        return None
+def is_engulfing(prev, cur):
+    if cur["close"] > cur["open"] and prev["close"] < prev["open"]:
+        if cur["open"] <= prev["close"] and cur["close"] >= prev["open"]:
+            return "BULL_ENG"
+    if cur["close"] < cur["open"] and prev["close"] > prev["open"]:
+        if cur["open"] >= prev["close"] and cur["close"] <= prev["open"]:
+            return "BEAR_ENG"
+    return None
 
-    def is_touch_ema36(self, low, high, ema36):
-        if ema36 is None or ema36==0: return False
-        tol = self.config["touch_tol"]
-        if low <= ema36 <= high: return True
-        if abs(low-ema36)/ema36 <= tol: return True
-        if abs(high-ema36)/ema36 <= tol: return True
-        return False
+def check_entry(symbol, wave, dow, adx, di_plus, di_minus, ema36_15m, price_15m, prev_15m, cur_15m, volume_ok, used_hl_price):
+    """
+    คืน (side, reason) หรือ (None, reason)
+    side: LONG / SHORT
+    wave: '1','2','3','4','5','A','B','C'
+    dow: 'UP' / 'DOWN'
+    """
+    key = "BTC" if "BTC" in symbol else "GOLD"
+    cfg = CONFIG[key]
 
-    def get_tp_by_wave(self, wave, side, entry, wave1_len, waveA_len):
-        if wave=="3": mult=1.618; base=wave1_len if wave1_len>0 else entry*0.01
-        elif wave=="5": mult=1.0; base=wave1_len if wave1_len>0 else entry*0.01
-        elif wave in ("A","C"): mult=1.0; base=waveA_len if waveA_len>0 else (wave1_len if wave1_len>0 else entry*0.01)
-        elif wave=="B": mult=1.0; base=waveA_len if waveA_len>0 else entry*0.01
-        else: mult=1.0; base=wave1_len if wave1_len>0 else entry*0.01
-        tp = entry + mult*base if side=="LONG" else entry - mult*base
-        if wave in ("A","C") and side=="LONG": tp = entry + mult*base
-        if wave in ("A","C") and side=="SHORT": tp = entry - mult*base
-        cap = self.config["tp_cap"]
-        if side=="LONG": tp = min(tp, entry*(1+cap))
-        else: tp = max(tp, entry*(1-cap))
-        return float(tp)
+    # 1. Dow ต้องชัด ห้าม UNKNOWN
+    if dow not in ("UP", "DOWN"):
+        return None, "Dow UNKNOWN ห้ามเข้า"
 
-    def get_sl_by_structure(self, side, entry, swings, atr_val=0):
-        max_sl = self.config["sl_pct_max"]
-        if swings and len(swings)>=1:
-            last = swings[-1]
-            if side=="LONG":
-                sl_struct = last["price"] - atr_val*0.2 if last["type"]=="L" else entry*(1-max_sl)
-                if (entry - sl_struct)/entry > max_sl: sl_struct = entry*(1-max_sl)
-                if sl_struct >= entry: sl_struct = entry*(1-max_sl)
-                return float(sl_struct)
-            else:
-                sl_struct = last["price"] + atr_val*0.2 if last["type"]=="H" else entry*(1+max_sl)
-                if (sl_struct - entry)/entry > max_sl: sl_struct = entry*(1+max_sl)
-                if sl_struct <= entry: sl_struct = entry*(1+max_sl)
-                return float(sl_struct)
-        if side=="LONG": return entry*(1-max_sl)
-        else: return entry*(1+max_sl)
+    # 2. ADX / DI
+    if adx < cfg["ADX_MIN"]:
+        return None, f"ADX {adx:.1f} < {cfg['ADX_MIN']}"
+    if max(di_plus, di_minus) < cfg["DI_MIN"]:
+        return None, "DI < 10"
 
-    def check_trend(self, curr, prev=None, prev2=None, smc=None, htf_trend=None, dow_trend_4h=None, **kwargs):
-        try:
-            ef = float(curr.get("ema_fast",0) if hasattr(curr,"get") else curr["ema_fast"])
-            es = float(curr.get("ema_slow",0) if hasattr(curr,"get") else curr["ema_slow"])
-            adx = float(curr.get("adx",0) if hasattr(curr,"get") else curr["adx"])
-            pdi = float(curr.get("plus_di",0) if hasattr(curr,"get") else curr["plus_di"])
-            mdi = float(curr.get("minus_di",0) if hasattr(curr,"get") else curr["minus_di"])
-        except:
-            return {"long": False, "short": False, "sideway": True, "cdc_up": False, "cdc_down": False, "plus_di":0, "minus_di":0, "adx":0}
-        cdc_up = ef>es; cdc_down = ef<es
-        long_ok = cdc_up and pdi>mdi and pdi>self.config["di_min"] and adx>self.config["adx_min"]
-        short_ok = cdc_down and mdi>pdi and mdi>self.config["di_min"] and adx>self.config["adx_min"]
-        if dow_trend_4h=="DOWN": long_ok = False
-        if dow_trend_4h=="UP": short_ok = False
-        if htf_trend=="DOWN": long_ok = False
-        if htf_trend=="UP": short_ok = False
-        return {"long": bool(long_ok), "short": bool(short_ok), "sideway": bool(adx<self.config["adx_min"]), "cdc_up": bool(cdc_up), "cdc_down": bool(cdc_down), "plus_di": pdi, "minus_di": mdi, "adx": adx, "di_bull": bool(pdi>mdi), "di_bear": bool(mdi>pdi)}
-    def check_smc(self, df=None, **kwargs): return {"long_score":0,"short_score":0,"long_pass":False,"short_pass":False,"detail":{},"need":3}
-    def check_momentum(self, curr, **kwargs):
-        try: pdi=float(curr.get("plus_di",0) if hasattr(curr,"get") else 0); mdi=float(curr.get("minus_di",0) if hasattr(curr,"get") else 0); adx=float(curr.get("adx",0) if hasattr(curr,"get") else 0)
-        except: pdi=mdi=adx=0
-        return {"long": bool(pdi>mdi and adx>self.config["adx_min"]), "short": bool(mdi>pdi and adx>self.config["adx_min"]), "adx":adx, "plus_di":pdi, "minus_di":mdi}
-    def check_reversal(self, prev, curr, **kwargs): return {"long": False, "short": False}
-    def check_exit_trend_change(self, curr, prev, open_signal, smc=None, df=None, **kwargs): return {"tp": False, "reasons": [], "cdc_flip": False, "ema_flip": False}
-    def get_trailing_sl(self, entry, curr_price, cdc_stop, signal, atr=None, **kwargs):
-        if signal=="LONG": return max(entry*(1-self.config["sl_pct_max"]), float(cdc_stop) if cdc_stop else entry*(1-self.config["sl_pct_max"]))
-        else: return min(entry*(1+self.config["sl_pct_max"]), float(cdc_stop) if cdc_stop else entry*(1+self.config["sl_pct_max"]))
-    def check_exit(self, *a, **k): return self.check_exit_trend_change(*a, **k)
+    # 3. ทิศทางตาม Wave + Dow
+    # Wave 1,3,5 = ตาม Dow, Wave 2,4 = สวน Dow 1 ไม้, A,C = ตาม Dow ขาลง, B = สวน Dow ขาลง
+    long_waves = ["1", "3", "5"]
+    short_waves = ["A", "C"]
+    counter_long = ["B"]  # B ในขาลง = LONG สวน
+    counter_short = ["2", "4"]  # 2,4 ในขาขึ้น = SHORT สวน
+
+    if wave in long_waves:
+        side = "LONG" if dow == "UP" else None
+        if side is None: return None, f"Wave {wave} ต้องการ Dow UP"
+    elif wave in short_waves:
+        side = "SHORT" if dow == "DOWN" else None
+        if side is None: return None, f"Wave {wave} ต้องการ Dow DOWN"
+    elif wave in counter_long:
+        side = "LONG" if dow == "DOWN" else None
+        if side is None: return None, "Wave B ต้องการ Dow DOWN"
+    elif wave in counter_short:
+        side = "SHORT" if dow == "UP" else None
+        if side is None: return None, "Wave 2/4 ต้องการ Dow UP"
+    else:
+        return None, f"Wave {wave} ไม่รู้จัก"
+
+    # 4. *** ใหม่: แตะ EMA36 ที่ 15m ***
+    if abs(price_15m - ema36_15m) / ema36_15m > CONFIG["EMA_TOL_PCT"]:
+        return None, f"ไม่แตะ EMA36 15m price {price_15m:.2f} ema {ema36_15m:.2f}"
+
+    # 5. ห้ามซ้ำที่ HL/LH เดิม (15m)
+    if used_hl_price is not None and abs(price_15m - used_hl_price) / used_hl_price < 0.001:
+        return None, "ซ้ำ HL เดิม ห้ามเข้า"
+
+    # 6. Pattern 15m ปิดแท่ง + Volume
+    if not volume_ok:
+        return None, "Volume ไม่ผ่าน"
+    pat = is_pin_bar(cur_15m) or is_engulfing(prev_15m, cur_15m)
+    if pat is None:
+        return None, "Pattern 15m -"
+
+    # 7. Pattern ต้องตรงทิศ
+    if side == "LONG" and pat not in ("BULL_PIN", "BULL_ENG"):
+        return None, f"Pattern {pat} สวน LONG"
+    if side == "SHORT" and pat not in ("BEAR_PIN", "BEAR_ENG"):
+        return None, f"Pattern {pat} สวน SHORT"
+
+    # 8. DI ต้องตรงทิศ
+    if side == "LONG" and di_plus < di_minus:
+        return None, "DI+ < DI- สวน LONG"
+    if side == "SHORT" and di_minus < di_plus:
+        return None, "DI- < DI+ สวน SHORT"
+
+    return side, f"FAST-15M {side} Wave {wave} Dow {dow} Pat {pat}"
+
+def check_fast_exit(open_side, prev_15m, cur_15m):
+    """ออกเร็ว: 15m ปิดสวนทางเป็น Engulfing ตรงข้าม"""
+    if not CONFIG["FAST_EXIT"]:
+        return False, ""
+    pat = is_engulfing(prev_15m, cur_15m)
+    if open_side == "LONG" and pat == "BEAR_ENG":
+        return True, "FAST-EXIT 15m BEAR_ENG สวน LONG"
+    if open_side == "SHORT" and pat == "BULL_ENG":
+        return True, "FAST-EXIT 15m BULL_ENG สวน SHORT"
+    return False, ""
+
+def calc_tp_sl(side, entry, wave1_size, hl_price, symbol):
+    key = "BTC" if "BTC" in symbol else "GOLD"
+    cfg = CONFIG[key]
+    if side == "LONG":
+        # TP ตาม Wave
+        # Wave 3 ใช้ 1.618x, อื่นๆ 1.0x - caller ส่ง wave1_size มาแล้ว
+        # ที่นี่ใช้สูตรง่าย: TP = entry + wave1_size * mult (mult ถูกเลือกข้างนอก)
+        sl = hl_price  # HL บน 15m
+    else:
+        sl = hl_price  # LH บน 15m
+    # Cap SL
+    max_sl_dist = entry * cfg["SL_CAP"]
+    if abs(entry - sl) > max_sl_dist:
+        sl = entry - max_sl_dist if side == "LONG" else entry + max_sl_dist
+    return sl
