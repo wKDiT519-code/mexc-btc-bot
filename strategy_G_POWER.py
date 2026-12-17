@@ -1,4 +1,4 @@
-"""G_POWER Strategy V9.3.1 - แก้ Dow4h UNKNOWN ค้าง
+"""G_POWER Strategy V9.5 DOW-STRICT
 บั๊กจากรูป 19:51-19:52:
 - BTC: Wave C แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> Main V2 บล็อคถูกแล้ว "รอ Dow ก่อน ไม่เปิด" ดีแล้ว
 - GOLD: Wave 1 แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> ถือไม้เก่าต่อ แต่เปิดไม้ใหม่ไม่ได้
@@ -19,7 +19,7 @@ class Strategy_G_Power:
             self.config = {
                 "ema_fast": 12, "ema_slow": 36,
                 "adx_min": 15, "di_min": 10,
-                "sl_pct_max": 0.012, "tp_cap": 0.03,
+                "sl_pct_max": 0.012, "sl_pct_min": 0.003, "tp_cap": 0.03,
                 "touch_tol": 0.0015,
                 "ema_trend": 36, "sl_pct": 0.006, "tp_pct": 0.012,
                 "cdc_atr_fast": 7, "cdc_mult_fast": 0.8,
@@ -30,7 +30,7 @@ class Strategy_G_Power:
             self.config = {
                 "ema_fast": 12, "ema_slow": 36,
                 "adx_min": 12, "di_min": 10,
-                "sl_pct_max": 0.015, "tp_cap": 0.04,
+                "sl_pct_max": 0.015, "sl_pct_min": 0.004, "tp_cap": 0.04,
                 "touch_tol": 0.0015,
                 "ema_trend": 36, "sl_pct": 0.008, "tp_pct": 0.016,
                 "cdc_atr_fast": 7, "cdc_mult_fast": 0.8,
@@ -38,7 +38,7 @@ class Strategy_G_Power:
                 "swing_atr_mult": 0.5, "swing_lookback": 5,
             }
         self.WAVE_QUOTA = {"1": 3, "2": 1, "3": 3, "4": 1, "5": 3, "A": 1, "B": 3, "C": 1}
-        self.name = f"G_POWER V9.3.1 DOW-LOCK {symbol_key.upper()}"
+        self.name = f"G_POWER V9.5 DOW-STRICT {symbol_key.upper()}"
 
     def add_indicators(self, df):
         df = df.copy()
@@ -142,29 +142,34 @@ class Strategy_G_Power:
         except: pass
         return {"current_wave": current_wave, "trend": trend, "cycle_id": cycle_id, "wave1_len": wave1_len, "waveA_len": waveA_len, "wave5_high": wave5_high, "wave1_low": wave1_low, "swings": swings, "dow_ok": dow_ok, "seq_len": len(seq)}
 
-    # ===== V9.3.1 FIX: Dow ห้าม UNKNOWN - ถ้า Swing ไม่พอใช้ EMA 4h =====
+    # ===== V9.5: Dow ต้องชัดจริง ผสม = UNKNOWN ไม่บังคับตัดสิน =====
     def get_dow_trend_4h(self, swings_4h, df_4h=None):
-        # ถ้า Swing พอ ใช้ HH/HL/LH/LL เหมือนเดิม
-        if len(swings_4h) >= 4:
-            recent = swings_4h[-4:]
-            highs = [s for s in recent if s["type"]=="H"]; lows = [s for s in recent if s["type"]=="L"]
-            if len(highs)>=2 and len(lows)>=2:
-                if highs[-1]["price"]>highs[-2]["price"] and lows[-1]["price"]>lows[-2]["price"]: return "UP"
-                if highs[-1]["price"]<highs[-2]["price"] and lows[-1]["price"]<lows[-2]["price"]: return "DOWN"
-            # ถ้า Swing มีแต่ไม่ชัด ใช้ราคาล่าสุดเทียบกับตัวแรก
-            return "UP" if recent[-1]["price"]>recent[0]["price"] else "DOWN"
-        # ถ้า Swing ไม่พอ (<4) ใช้ EMA 4h แทน ห้ามคืน UNKNOWN
-        if df_4h is not None and len(df_4h)>=2 and "ema_fast" in df_4h.columns:
+        if not swings_4h or len(swings_4h) < 4:
+            return "UNKNOWN"
+        highs = [x for x in swings_4h if x["type"] == "H"]
+        lows = [x for x in swings_4h if x["type"] == "L"]
+        if len(highs) < 2 or len(lows) < 2:
+            return "UNKNOWN"
+        hh = highs[-1]["price"] > highs[-2]["price"]
+        hl = lows[-1]["price"] > lows[-2]["price"]
+        lh = highs[-1]["price"] < highs[-2]["price"]
+        ll = lows[-1]["price"] < lows[-2]["price"]
+        if hh and hl:
+            trend = "UP"
+        elif lh and ll:
+            trend = "DOWN"
+        else:
+            return "UNKNOWN"
+        # DI 4h ต้องไม่สวน Dow (GOLD ในรูป: Dow UP แต่ DI- 25.9 > DI+ 19.2)
+        if df_4h is not None and len(df_4h) >= 1:
             try:
                 last = df_4h.iloc[-1]
-                if float(last["ema_fast"]) > float(last["ema_slow"]): return "UP"
-                else: return "DOWN"
-            except: pass
-        # Fallback สุดท้าย: ใช้ Swing ที่มีอยู่เทียบราคา
-        if len(swings_4h) >= 2:
-            return "UP" if swings_4h[-1]["price"] > swings_4h[0]["price"] else "DOWN"
-        # ถ้าไม่มี Swing เลยจริงๆ ให้ถือว่า DOWN (เพราะตลาดตอนนี้เป็นขาลงตาม BT) ดีกว่า UNKNOWN ที่บล็อคทุกอย่าง
-        return "DOWN"
+                pdi = float(last["plus_di"]); mdi = float(last["minus_di"])
+                if trend == "UP" and mdi > pdi: return "UNKNOWN"
+                if trend == "DOWN" and pdi > mdi: return "UNKNOWN"
+            except Exception:
+                pass
+        return trend
 
     def check_pattern_15m(self, df_15m, i):
         if i < 1: return None
@@ -208,11 +213,15 @@ class Strategy_G_Power:
                 sl_struct = last["price"] - atr_val*0.2 if last["type"]=="L" else entry*(1-max_sl)
                 if (entry - sl_struct)/entry > max_sl: sl_struct = entry*(1-max_sl)
                 if sl_struct >= entry: sl_struct = entry*(1-max_sl)
+                min_sl = self.config.get("sl_pct_min", 0.004)
+                if (entry - sl_struct)/entry < min_sl: sl_struct = entry*(1-min_sl)
                 return float(sl_struct)
             else:
                 sl_struct = last["price"] + atr_val*0.2 if last["type"]=="H" else entry*(1+max_sl)
                 if (sl_struct - entry)/entry > max_sl: sl_struct = entry*(1+max_sl)
                 if sl_struct <= entry: sl_struct = entry*(1+max_sl)
+                min_sl = self.config.get("sl_pct_min", 0.004)
+                if (sl_struct - entry)/entry < min_sl: sl_struct = entry*(1+min_sl)
                 return float(sl_struct)
         if side=="LONG": return entry*(1-max_sl)
         else: return entry*(1+max_sl)
@@ -231,6 +240,7 @@ class Strategy_G_Power:
         short_ok = cdc_down and mdi>pdi and mdi>self.config["di_min"] and adx>self.config["adx_min"]
         if dow_trend_4h=="DOWN": long_ok = False
         if dow_trend_4h=="UP": short_ok = False
+        if dow_trend_4h=="UNKNOWN": long_ok = False; short_ok = False
         if htf_trend=="DOWN": long_ok = False
         if htf_trend=="UP": short_ok = False
         return {"long": bool(long_ok), "short": bool(short_ok), "sideway": bool(adx<self.config["adx_min"]), "cdc_up": bool(cdc_up), "cdc_down": bool(cdc_down), "plus_di": pdi, "minus_di": mdi, "adx": adx, "di_bull": bool(pdi>mdi), "di_bear": bool(mdi>pdi)}
