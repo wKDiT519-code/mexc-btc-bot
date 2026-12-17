@@ -1,4 +1,4 @@
-"""G_POWER Main UNIVERSAL V2.10 - รองรับ Strategy V9.6 BOS-RETEST
+"""G_POWER Main UNIVERSAL V2.11 - รองรับ Strategy V9.6 BOS-RETEST
 V2.8.1 แก้ในรถยนต์อย่างเดียว สมอง V9.3.1 ไม่ต้องแตะ:
 - บรรทัด Dow 4h ใต้หัวข้อ เปลี่ยนจากภาษาไทยเป็น English ล้วน เพราะฟอนต์ DejaVuSans ใน Render ไม่มีตัวอักษรไทย เลยขึ้นเป็น □□□ แบบในรูปพี่
 - ที่เหลือเหมือน V2.8: /chart 4h มีเส้น ZigZag ขาว + ป้าย HH/HL/LH/LL
@@ -7,7 +7,7 @@ V2.8.1 แก้ในรถยนต์อย่างเดียว สมอ
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from datetime import datetime, timedelta
-import os, ccxt, pandas as pd, json, requests, importlib, traceback
+import os, ccxt, pandas as pd, json, requests, importlib, traceback, threading, time
 from pathlib import Path
 
 app = FastAPI(title="G_POWER UNIVERSAL V2.10")
@@ -610,16 +610,16 @@ async def telegram_webhook(req: Request):
                 base_name=raw_name.replace(' BTC','').replace(' btc','').strip()
                 auto=get_auto_state()
                 lines=[f"ℹ️ Info {base_name}"]
-                lines.append(f"รถยนต์ Main UNIVERSAL V2.8 | สมอง Strategy V9.3.1")
+                lines.append(f"รถยนต์ Main UNIVERSAL V2.11 | สมอง Strategy V9.6 BOS-RETEST")
                 lines.append(f"Auto BTC {'🟢 ON' if auto.get('btc') else '🔴 OFF'} | GOLD {'🟢 ON' if auto.get('gold') else '🔴 OFF'}")
                 lines.append(f"\nBTC: EMA {cfg_btc.get('ema_fast')}/{cfg_btc.get('ema_slow')} ADX>{cfg_btc.get('adx_min')} DI>={cfg_btc.get('di_min')} SL cap {cfg_btc.get('sl_pct_max')} TP cap {cfg_btc.get('tp_cap')}")
                 lines.append(f"GOLD: EMA {cfg_gold.get('ema_fast')}/{cfg_gold.get('ema_slow')} ADX>{cfg_gold.get('adx_min')} DI>={cfg_gold.get('di_min')} SL cap {cfg_gold.get('sl_pct_max')} TP cap {cfg_gold.get('tp_cap')}")
-                lines.append(f"\nTF: 1h นับ Wave | 15m เข้า | 4h ยืนยัน Dow")
-                lines.append(f"เข้า: แตะ EMA36 1h + Pin Bar / Engulfing 15m + Volume")
-                lines.append(f"TP: Wave3=1.618x Wave1 | Wave5=1.0x Wave1 | ABC=1.0x WaveA")
-                lines.append(f"SL: ตามโครงสร้าง HL/LH Cap BTC 0.8% / GOLD 0.6%")
-                lines.append(f"Quota: Wave 1=3, 2=1, 3=3, 4=1, 5=3, A=1, B=3, C=1")
-                lines.append(f"ห้าม: Wave None / Dow UNKNOWN ห้ามเปิด")
+                lines.append(f"\nTF: 1h หา BOS | 15m Retest เข้า")
+                lines.append(f"เข้า: Bias EMA12/36 1h + เบรก Swing แล้ว Retest ใน 12 ชม. + Pin/Engulfing 15m + DI ชนะ")
+                lines.append(f"TP: 2R คงที่")
+                lines.append(f"SL: ใต้/เหนือจุด Retest ขั้นต่ำ BTC 0.4% / GOLD 0.3% สูงสุด BTC 1.5% / GOLD 1.2%")
+                lines.append(f"BT 90 วัน: BTC PF 1.24 | GOLD PF 1.81")
+                lines.append(f"ห้าม: BOS พังหลุดกลับ 0.3% ยกเลิก | Cooldown หลังปิดไม้ 2 ชม. ราคาเดิม")
                 send_tele("\n".join(lines), chat_id)
             except Exception as e: send_tele(f"/info Error {e}", chat_id)
             return {"ok":True}
@@ -719,8 +719,31 @@ async def telegram_webhook(req: Request):
     except Exception as e:
         print(f"ERR {e}"); traceback.print_exc(); return {"ok":True}
 
+
+# ===== V2.11 AUTO CHECK: เช็กเองทุก 5 นาที ไม่ต้องกด /check แมนวล =====
+_EXEC_LOCK = threading.Lock()
+def _auto_check_loop():
+    time.sleep(20)
+    while True:
+        for k in ["btc", "gold"]:
+            try:
+                if _EXEC_LOCK.acquire(blocking=False):
+                    try:
+                        r = execute_symbol(k)
+                        print(f"AUTOCHECK {k} {r.get('price')} {r.get('msg')}")
+                    finally:
+                        _EXEC_LOCK.release()
+            except Exception as e:
+                print(f"AUTOCHECK {k} err {e}"); traceback.print_exc()
+        time.sleep(300)
+def _start_auto_check():
+    th = threading.Thread(target=_auto_check_loop, daemon=True, name="auto-check")
+    th.start()
+    print("AUTOCHECK started: every 5 min")
+
 @app.on_event("startup")
 async def auto_set_webhook():
+    _start_auto_check()
     token = os.environ.get("TELEGRAM_BOT_TOKEN","").strip() or os.environ.get("BOT_TOKEN","").strip()
     if not token: return
     base = os.environ.get("RENDER_EXTERNAL_URL","").strip() or "https://mexc-btc-bot-1.onrender.com"
