@@ -1,4 +1,4 @@
-"""G_POWER Strategy V9.5 DOW-STRICT
+"""G_POWER Strategy V9.6 BOS-RETEST
 บั๊กจากรูป 19:51-19:52:
 - BTC: Wave C แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> Main V2 บล็อคถูกแล้ว "รอ Dow ก่อน ไม่เปิด" ดีแล้ว
 - GOLD: Wave 1 แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> ถือไม้เก่าต่อ แต่เปิดไม้ใหม่ไม่ได้
@@ -38,7 +38,7 @@ class Strategy_G_Power:
                 "swing_atr_mult": 0.5, "swing_lookback": 5,
             }
         self.WAVE_QUOTA = {"1": 3, "2": 1, "3": 3, "4": 1, "5": 3, "A": 1, "B": 3, "C": 1}
-        self.name = f"G_POWER V9.5 DOW-STRICT {symbol_key.upper()}"
+        self.name = f"G_POWER V9.6 BOS-RETEST {symbol_key.upper()}"
 
     def add_indicators(self, df):
         df = df.copy()
@@ -244,6 +244,73 @@ class Strategy_G_Power:
         if htf_trend=="DOWN": long_ok = False
         if htf_trend=="UP": short_ok = False
         return {"long": bool(long_ok), "short": bool(short_ok), "sideway": bool(adx<self.config["adx_min"]), "cdc_up": bool(cdc_up), "cdc_down": bool(cdc_down), "plus_di": pdi, "minus_di": mdi, "adx": adx, "di_bull": bool(pdi>mdi), "di_bear": bool(mdi>pdi)}
+
+    # ===== V9.6 BOS + RETEST (BT 90 วัน BTC PF1.24 GOLD PF1.81) =====
+    def detect_bos(self, df_1h, swings_1h, last_15m_time=None):
+        """หา BOS จากแท่ง 1h ล่าสุดที่ปิดแล้ว คืน pending dict หรือ None"""
+        if df_1h is None or len(df_1h) < 12 or not swings_1h:
+            return None
+        idx = len(df_1h) - 2
+        if last_15m_time is not None and "time" in df_1h.columns:
+            import pandas as _pd
+            idx = -1
+            for k, tt in enumerate(df_1h["time"]):
+                if tt + _pd.Timedelta(hours=1) <= last_15m_time + _pd.Timedelta(minutes=15):
+                    idx = k
+                else:
+                    break
+        if idx < 10:
+            return None
+        bar = df_1h.iloc[idx]; prev_bar = df_1h.iloc[idx-1]
+        lookback = self.config.get("swing_lookback", 5)
+        confirmed = [x for x in swings_1h if x["idx"] + lookback <= idx]
+        highs = [x for x in confirmed if x["type"] == "H"]
+        lows = [x for x in confirmed if x["type"] == "L"]
+        bias_up = float(bar["ema_fast"]) > float(bar["ema_slow"]) and float(bar["close"]) > float(bar["ema_slow"])
+        bias_dn = float(bar["ema_fast"]) < float(bar["ema_slow"]) and float(bar["close"]) < float(bar["ema_slow"])
+        if bias_up and highs:
+            lvl = float(highs[-1]["price"])
+            if float(prev_bar["close"]) <= lvl < float(bar["close"]):
+                return {"side": "LONG", "level": lvl, "bos_bar_time": str(bar["time"]) if "time" in bar else ""}
+        if bias_dn and lows:
+            lvl = float(lows[-1]["price"])
+            if float(prev_bar["close"]) >= lvl > float(bar["close"]):
+                return {"side": "SHORT", "level": lvl, "bos_bar_time": str(bar["time"]) if "time" in bar else ""}
+        return None
+
+    def check_retest(self, df_15m, pending):
+        """คืน 'ENTER' / 'INVALID' / 'WAIT'"""
+        if not pending or df_15m is None or len(df_15m) < 2:
+            return "WAIT"
+        curr = df_15m.iloc[-1]
+        price = float(curr["close"]); side = pending["side"]; lvl = float(pending["level"])
+        if side == "LONG" and price < lvl * (1 - 0.003): return "INVALID"
+        if side == "SHORT" and price > lvl * (1 + 0.003): return "INVALID"
+        touched = float(curr["low"]) <= lvl * 1.0015 if side == "LONG" else float(curr["high"]) >= lvl * 0.9985
+        if not touched: return "WAIT"
+        pat = self.check_pattern_15m(df_15m, len(df_15m) - 1)
+        if side == "LONG" and pat not in ("PIN_BULL", "ENG_BULL"): return "WAIT"
+        if side == "SHORT" and pat not in ("PIN_BEAR", "ENG_BEAR"): return "WAIT"
+        pdi = float(curr["plus_di"]); mdi = float(curr["minus_di"])
+        if side == "LONG" and not pdi > mdi: return "WAIT"
+        if side == "SHORT" and not mdi > pdi: return "WAIT"
+        return "ENTER"
+
+    def get_sl_tp_bos(self, side, entry, level, df_15m):
+        recent = df_15m.iloc[-9:]
+        min_pct = self.config.get("sl_pct_min", 0.004)
+        max_pct = self.config["sl_pct_max"]
+        if side == "LONG":
+            sl = min(float(recent["low"].min()), float(level)) * (1 - 0.001)
+            if (entry - sl) / entry < min_pct: sl = entry * (1 - min_pct)
+            if (entry - sl) / entry > max_pct: return None, None
+            return float(sl), float(entry + 2 * (entry - sl))
+        else:
+            sl = max(float(recent["high"].max()), float(level)) * (1 + 0.001)
+            if (sl - entry) / entry < min_pct: sl = entry * (1 + min_pct)
+            if (sl - entry) / entry > max_pct: return None, None
+            return float(sl), float(entry - 2 * (sl - entry))
+
     def check_smc(self, df=None, **kwargs): return {"long_score":0,"short_score":0,"long_pass":False,"short_pass":False,"detail":{},"need":3}
     def check_momentum(self, curr, **kwargs):
         try: pdi=float(curr.get("plus_di",0) if hasattr(curr,"get") else 0); mdi=float(curr.get("minus_di",0) if hasattr(curr,"get") else 0); adx=float(curr.get("adx",0) if hasattr(curr,"get") else 0)
