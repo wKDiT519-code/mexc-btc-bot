@@ -1,4 +1,4 @@
-"""G_POWER Main UNIVERSAL V2.8.1 - แก้ตัวหนังสือ Dow ในรูป 4h เป็น □□□
+"""G_POWER Main UNIVERSAL V2.9 - รองรับ Strategy V9.5 DOW-STRICT
 V2.8.1 แก้ในรถยนต์อย่างเดียว สมอง V9.3.1 ไม่ต้องแตะ:
 - บรรทัด Dow 4h ใต้หัวข้อ เปลี่ยนจากภาษาไทยเป็น English ล้วน เพราะฟอนต์ DejaVuSans ใน Render ไม่มีตัวอักษรไทย เลยขึ้นเป็น □□□ แบบในรูปพี่
 - ที่เหลือเหมือน V2.8: /chart 4h มีเส้น ZigZag ขาว + ป้าย HH/HL/LH/LL
@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 import os, ccxt, pandas as pd, json, requests, importlib, traceback
 from pathlib import Path
 
-app = FastAPI(title="G_POWER UNIVERSAL V2.8.1")
+app = FastAPI(title="G_POWER UNIVERSAL V2.9")
 
 CAPITAL = 40.0
 RISK_PCT = 0.02
@@ -386,7 +386,9 @@ def calc_position(symbol_key, entry, sl):
     risk = CAPITAL * RISK_PCT
     sl_pct = abs(entry-sl)/entry if entry and sl and entry!=0 else 0.01
     if sl_pct==0: sl_pct=0.01
-    pos = risk / sl_pct
+    # V9.5: SL ใกล้เกิน ห้ามขยายไม้ คิดขนาดด้วยระยะขั้นต่ำ
+    min_pct = 0.003 if symbol_key=="gold" else 0.004
+    pos = risk / max(sl_pct, min_pct)
     return {"risk": risk, "pos": pos, "margin": pos/LEVERAGE, "sl_pct": sl_pct}
 
 def execute_symbol(symbol_key):
@@ -413,7 +415,7 @@ def execute_symbol(symbol_key):
                 wave = winfo.get("current_wave"); cycle_id = winfo.get("cycle_id",0)
                 wave1_len = winfo.get("wave1_len",0); waveA_len = winfo.get("waveA_len",0)
             if hasattr(st, "get_dow_trend_4h"):
-                dow4h = st.get_dow_trend_4h(swings_4h)
+                dow4h = st.get_dow_trend_4h(swings_4h, df_4h)
     except Exception as e:
         print(f"wave/dow err {e}"); traceback.print_exc()
     # เช็คไม้ถืออยู่ - SL/TP (ถือต่อได้แม้ Wave None / Dow UNKNOWN)
@@ -440,6 +442,16 @@ def execute_symbol(symbol_key):
         return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "holding": len(opens), "msg": "holding"}
     if not get_auto_state().get(symbol_key, True):
         return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "auto off"}
+    # ===== V9.5 COOLDOWN: ปิดไม้ไม่เกิน 2 ชม. และราคายังอยู่แถวราคาเดิม 0.5% ห้ามเข้าซ้ำ =====
+    for t in reversed(trades):
+        if t.get("symbol_key")==symbol_key and str(t.get("status")).upper()=="CLOSED" and t.get("exit") and t.get("exit_time"):
+            try:
+                mins = (datetime.now() - datetime.fromisoformat(str(t["exit_time"]))).total_seconds()/60
+                if mins < 120 and abs(price-float(t["exit"]))/float(t["exit"]) < 0.005:
+                    return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": f"cooldown หลังปิดไม้ {mins:.0f} นาที ราคาเดิม"}
+            except Exception:
+                pass
+            break
     # ===== V2 FIX: ห้ามเปิดถ้า Wave None หรือ Dow UNKNOWN =====
     if wave is None:
         return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "Wave None - รอ Wave ก่อน ไม่เปิด"}
@@ -657,7 +669,7 @@ async def telegram_webhook(req: Request):
                         df_4h=resample_tf(df15,"4h"); df_4h=st.add_indicators(df_4h)
                         sw1=st.detect_swings(df_1h); sw4=st.detect_swings(df_4h)
                         if len(sw1)>=6: wave=str(st.count_waves(sw1).get("current_wave"))
-                        dow4h=st.get_dow_trend_4h(sw4)
+                        dow4h=st.get_dow_trend_4h(sw4, df_4h)
                         # กราฟ 4h ใช้ swings 4h ตัวเดียวกับที่สมองใช้ตัดสิน Dow (ไม่นับใหม่)
                         if tf=="4h": dow_swings=sw4
                     except: pass
