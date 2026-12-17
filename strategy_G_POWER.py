@@ -1,12 +1,4 @@
-"""G_POWER Strategy V9.4 FAST-15M - แก้ไฟล์ให้ใช้กับ Main/Backtest เดิมได้
-ฐาน: V9.3.1 DOW-LOCK ทั้งคลาส Strategy_G_Power (interface เดิมครบ)
-เปลี่ยนเฉพาะจุดเข้าให้เร็วขึ้นบน 15m:
-- touch_tol 0.0015 -> 0.0030 (ใกล้ EMA36 15m ใน 0.30% นับว่าแตะ)
-- Pin Bar: ไส้ > 2.0x body -> > 1.5x body
-คงเดิม: Wave 1h, Dow 4h, EMA12/36, ADX/DI, Quota, SL/TP, ห้ามซ้ำหลัง SL (อยู่ใน Main/Backtest)
-หมายเหตุ: Fast Exit ยังไม่ทำงานในไฟล์นี้ เพราะ Main/Backtest ปัจจุบันเช็คออกแค่ SL/TP ไม่ได้เรียก check_fast_exit
-อัปโหลดเป็น strategy_G_POWER.py ทับตัวที่อัปผิดไป
---- เดิม V9.3.1 - แก้ Dow4h UNKNOWN ค้าง
+"""G_POWER Strategy V9.3.1 - แก้ Dow4h UNKNOWN ค้าง
 บั๊กจากรูป 19:51-19:52:
 - BTC: Wave C แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> Main V2 บล็อคถูกแล้ว "รอ Dow ก่อน ไม่เปิด" ดีแล้ว
 - GOLD: Wave 1 แล้ว (จากเดิม Wave None ดีขึ้น) แต่ Dow4h ยัง UNKNOWN -> ถือไม้เก่าต่อ แต่เปิดไม้ใหม่ไม่ได้
@@ -28,7 +20,7 @@ class Strategy_G_Power:
                 "ema_fast": 12, "ema_slow": 36,
                 "adx_min": 15, "di_min": 10,
                 "sl_pct_max": 0.012, "tp_cap": 0.03,
-                "touch_tol": 0.0030,
+                "touch_tol": 0.0015,
                 "ema_trend": 36, "sl_pct": 0.006, "tp_pct": 0.012,
                 "cdc_atr_fast": 7, "cdc_mult_fast": 0.8,
                 "cdc_atr_slow": 14, "cdc_mult_slow": 2.0,
@@ -39,14 +31,14 @@ class Strategy_G_Power:
                 "ema_fast": 12, "ema_slow": 36,
                 "adx_min": 12, "di_min": 10,
                 "sl_pct_max": 0.015, "tp_cap": 0.04,
-                "touch_tol": 0.0030,
+                "touch_tol": 0.0015,
                 "ema_trend": 36, "sl_pct": 0.008, "tp_pct": 0.016,
                 "cdc_atr_fast": 7, "cdc_mult_fast": 0.8,
                 "cdc_atr_slow": 14, "cdc_mult_slow": 2.0,
                 "swing_atr_mult": 0.5, "swing_lookback": 5,
             }
         self.WAVE_QUOTA = {"1": 3, "2": 1, "3": 3, "4": 1, "5": 3, "A": 1, "B": 3, "C": 1}
-        self.name = f"G_POWER V9.4 FAST-15M {symbol_key.upper()}"
+        self.name = f"G_POWER V9.3.1 DOW-LOCK {symbol_key.upper()}"
 
     def add_indicators(self, df):
         df = df.copy()
@@ -180,8 +172,8 @@ class Strategy_G_Power:
         o,h,l,c = float(curr["open"]), float(curr["high"]), float(curr["low"]), float(curr["close"])
         po,pc = float(prev["open"]), float(prev["close"])
         body = abs(c-o); upper = h-max(o,c); lower = min(o,c)-l
-        if lower > 1.5*max(body,1e-9) and c>o: return "PIN_BULL"
-        if upper > 1.5*max(body,1e-9) and c<o: return "PIN_BEAR"
+        if lower > 2*max(body,1e-9) and c>o: return "PIN_BULL"
+        if upper > 2*max(body,1e-9) and c<o: return "PIN_BEAR"
         if c>o and pc<po and c>=po and o<=pc: return "ENG_BULL"
         if c<o and pc>po and c<=po and o>=pc: return "ENG_BEAR"
         return None
