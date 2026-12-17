@@ -1,4 +1,4 @@
-"""G_POWER Main UNIVERSAL V2.9 - รองรับ Strategy V9.5 DOW-STRICT
+"""G_POWER Main UNIVERSAL V2.10 - รองรับ Strategy V9.6 BOS-RETEST
 V2.8.1 แก้ในรถยนต์อย่างเดียว สมอง V9.3.1 ไม่ต้องแตะ:
 - บรรทัด Dow 4h ใต้หัวข้อ เปลี่ยนจากภาษาไทยเป็น English ล้วน เพราะฟอนต์ DejaVuSans ใน Render ไม่มีตัวอักษรไทย เลยขึ้นเป็น □□□ แบบในรูปพี่
 - ที่เหลือเหมือน V2.8: /chart 4h มีเส้น ZigZag ขาว + ป้าย HH/HL/LH/LL
@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 import os, ccxt, pandas as pd, json, requests, importlib, traceback
 from pathlib import Path
 
-app = FastAPI(title="G_POWER UNIVERSAL V2.9")
+app = FastAPI(title="G_POWER UNIVERSAL V2.10")
 
 CAPITAL = 40.0
 RISK_PCT = 0.02
@@ -21,6 +21,7 @@ DATA_DIR.mkdir(parents=True, exist_ok=True)
 TRADES_FILE = DATA_DIR / "g_power_trades.json"
 AUTO_STATE_FILE = DATA_DIR / "auto_state.json"
 LAST_TRADE_TIME_FILE = DATA_DIR / "last_trade_time.json"
+PENDING_FILE = DATA_DIR / "bos_pending.json"
 
 def load_strategy(symbol_key):
     try:
@@ -90,6 +91,14 @@ def get_last_trade_times():
     return {}
 def set_last_trade_time(symbol_key):
     times=get_last_trade_times(); times[symbol_key]=datetime.now().isoformat(); atomic_save(LAST_TRADE_TIME_FILE, times)
+
+
+def load_pending():
+    if PENDING_FILE.exists():
+        try: return json.load(open(PENDING_FILE))
+        except Exception: pass
+    return {}
+def save_pending(d): atomic_save(PENDING_FILE, d)
 
 def get_data(symbol="BTC/USDT:USDT", timeframe="15m", limit=1000):
     # V2: 1000 แท่ง = 10 วัน (เดิม 250 แท่ง = 2.6 วัน Swing ไม่พอ)
@@ -442,84 +451,63 @@ def execute_symbol(symbol_key):
         return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "holding": len(opens), "msg": "holding"}
     if not get_auto_state().get(symbol_key, True):
         return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "auto off"}
-    # ===== V9.5 COOLDOWN: ปิดไม้ไม่เกิน 2 ชม. และราคายังอยู่แถวราคาเดิม 0.5% ห้ามเข้าซ้ำ =====
+    # ===== V9.6 COOLDOWN: ปิดไม้ไม่เกิน 2 ชม. และราคายังอยู่แถวราคาเดิม 0.5% ห้ามเข้าซ้ำ =====
     for t in reversed(trades):
         if t.get("symbol_key")==symbol_key and str(t.get("status")).upper()=="CLOSED" and t.get("exit") and t.get("exit_time"):
             try:
                 mins = (datetime.now() - datetime.fromisoformat(str(t["exit_time"]))).total_seconds()/60
                 if mins < 120 and abs(price-float(t["exit"]))/float(t["exit"]) < 0.005:
-                    return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": f"cooldown หลังปิดไม้ {mins:.0f} นาที ราคาเดิม"}
+                    return {"ok": True, "strategy": strat_name, "price": price, "wave": "BOS", "dow4h": dow4h, "msg": f"cooldown หลังปิดไม้ {mins:.0f} นาที ราคาเดิม"}
             except Exception:
                 pass
             break
-    # ===== V2 FIX: ห้ามเปิดถ้า Wave None หรือ Dow UNKNOWN =====
-    if wave is None:
-        return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "Wave None - รอ Wave ก่อน ไม่เปิด"}
-    if dow4h == "UNKNOWN":
-        return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "Dow4h UNKNOWN - รอ Dow ก่อน ไม่เปิด"}
+    # ===== V9.6 BOS + RETEST: ไม่มี Wave Quota / Dow ประตูแข็ง / EMA36 touch อีกแล้ว =====
+    pend_all = load_pending()
+    state = pend_all.get(symbol_key, {"pending": None, "used": []})
+    pending = state.get("pending"); used = state.get("used", [])
+    # หา BOS ใหม่จากแท่ง 1h ที่ปิดแล้ว
     try:
-        try: trend = st.check_trend(curr, prev, dow_trend_4h=dow4h)
-        except TypeError:
-            try: trend = st.check_trend(curr, prev)
-            except: trend = {"long": False, "short": False}
+        df_1h_bos = resample_tf(df, "1h"); df_1h_bos = st.add_indicators(df_1h_bos)
+        swings_bos = st.detect_swings(df_1h_bos)
+        bos = st.detect_bos(df_1h_bos, swings_bos, df.iloc[-1]["time"])
     except Exception as e:
-        return {"ok": False, "error": f"check_trend {e}", "strategy": strat_name}
-    side = "LONG" if trend.get("long") else "SHORT" if trend.get("short") else None
-    if not side:
-        return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "no trend signal"}
-    if wave is not None:
-        quota_map = getattr(st, "WAVE_QUOTA", {})
-        quota = quota_map.get(wave, 1) if isinstance(quota_map, dict) else 1
-        count_in_wave = len([t for t in trades if t.get("symbol_key")==symbol_key and t.get("wave")==wave and t.get("cycle")==cycle_id and str(t.get("status")).upper() in ("OPEN","PAPER_OPEN","PAPER","CLOSED")])
-        if count_in_wave >= quota:
-            return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": f"quota full Wave {wave} {count_in_wave}/{quota}"}
-        last_sl = None
-        for t in reversed(trades):
-            if t.get("symbol_key")==symbol_key and t.get("exit_reason")=="SL" and t.get("wave")==wave and t.get("cycle")==cycle_id and t.get("signal")==side:
-                last_sl = t; break
-        if last_sl:
-            return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": f"skip Wave {wave} หลัง SL"}
+        print(f"bos err {e}"); bos = None
+    if bos and round(float(bos["level"]),1) not in used:
+        if not pending or pending.get("level") != bos["level"] or pending.get("side") != bos["side"]:
+            bos["expire_time"] = (datetime.now() + timedelta(hours=12)).isoformat()
+            pending = bos; state["pending"] = pending; pend_all[symbol_key] = state; save_pending(pend_all)
+    if not pending:
+        return {"ok": True, "strategy": strat_name, "price": price, "wave": "BOS", "dow4h": dow4h, "msg": "รอ BOS 1h"}
+    # หมดอายุ 12 ชม.
     try:
-        ema_slow_val = float(curr["ema_slow"]) if "ema_slow" in curr else float(curr["ema_trend"]) if "ema_trend" in curr else 0
-        if hasattr(st, "is_touch_ema36"):
-            if not st.is_touch_ema36(float(curr["low"]), float(curr["high"]), ema_slow_val):
-                return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "not touch EMA"}
-        if hasattr(st, "check_pattern_15m"):
-            pat = st.check_pattern_15m(df, len(df)-1)
-            if pat is None:
-                return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": "no pattern"}
-            if side=="LONG" and pat not in ("PIN_BULL","ENG_BULL"):
-                return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": f"pattern {pat} ไม่ตรง LONG"}
-            if side=="SHORT" and pat not in ("PIN_BEAR","ENG_BEAR"):
-                return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "msg": f"pattern {pat} ไม่ตรง SHORT"}
-        else: pat = "N/A"
-    except Exception as e:
-        print(f"pattern/touch err {e}"); pat = "N/A"
-    try:
-        atr_val = float(curr["atr"]) if "atr" in curr and pd.notna(curr["atr"]) else 0
-        if hasattr(st, "get_sl_by_structure"):
-            try: sl = float(st.get_sl_by_structure(side, price, swings_1h, atr_val))
-            except TypeError: sl = float(st.get_sl_by_structure(side, price, price))
-        else:
-            sl_pct = cfg.get("sl_pct", 0.008); sl = price*(1-sl_pct) if side=="LONG" else price*(1+sl_pct)
-        if hasattr(st, "get_tp_by_wave"):
-            tp = float(st.get_tp_by_wave(wave, side, price, wave1_len, waveA_len))
-        else:
-            tp_pct = cfg.get("tp_pct", 0.016); tp = price*(1+tp_pct) if side=="LONG" else price*(1-tp_pct)
-        if side=="LONG" and (sl>=price or tp<=price): return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "msg": "SL/TP ผิดทิศ"}
-        if side=="SHORT" and (sl<=price or tp>=price): return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "msg": "SL/TP ผิดทิศ"}
-    except Exception as e:
-        return {"ok": False, "error": f"SL/TP {e}", "strategy": strat_name}
+        if datetime.now() > datetime.fromisoformat(str(pending["expire_time"])):
+            state["pending"] = None; pend_all[symbol_key] = state; save_pending(pend_all)
+            return {"ok": True, "strategy": strat_name, "price": price, "wave": "BOS", "dow4h": dow4h, "msg": "BOS หมดอายุ รอรอบใหม่"}
+    except Exception:
+        pass
+    side = pending["side"]; level = float(pending["level"])
+    verdict = st.check_retest(df, pending)
+    if verdict == "INVALID":
+        state["pending"] = None; pend_all[symbol_key] = state; save_pending(pend_all)
+        return {"ok": True, "strategy": strat_name, "price": price, "wave": "BOS", "dow4h": dow4h, "msg": f"BOS {side} lvl {level:.1f} พัง ยกเลิก"}
+    if verdict != "ENTER":
+        return {"ok": True, "strategy": strat_name, "price": price, "wave": "BOS", "dow4h": dow4h, "msg": f"รอ Retest {side} lvl {level:.1f}"}
+    sl, tp = st.get_sl_tp_bos(side, price, level, df)
+    if sl is None:
+        state["pending"] = None; pend_all[symbol_key] = state; save_pending(pend_all)
+        return {"ok": True, "strategy": strat_name, "price": price, "wave": "BOS", "dow4h": dow4h, "msg": "SL กว้างเกิน ยกเลิก BOS"}
     pos_info = calc_position(symbol_key, price, sl)
     new_trade = {
-        "symbol_key": symbol_key, "symbol": symbol, "signal": side, "wave": wave, "cycle": cycle_id, "dow4h": dow4h,
-        "entry": price, "sl": sl, "tp": tp, "position_size": pos_info["pos"], "margin": pos_info["margin"],
-        "status": "PAPER_OPEN", "pattern": pat, "strategy": strat_name,
+        "symbol_key": symbol_key, "symbol": symbol, "signal": side, "wave": "BOS", "cycle": 0, "dow4h": dow4h,
+        "level": level, "entry": price, "sl": sl, "tp": tp, "position_size": pos_info["pos"], "margin": pos_info["margin"],
+        "status": "PAPER_OPEN", "pattern": "RETEST", "strategy": strat_name,
         "time": datetime.now().isoformat(), "entry_time": datetime.now().isoformat()
     }
     trades.append(new_trade); save_trades(trades); set_last_trade_time(symbol_key)
-    send_tele(f"📈 เปิด {side} {symbol_key.upper()} {strat_name}\nWave {wave} Cycle {cycle_id} Dow4h {dow4h} Pattern {pat}\nเข้า {price:.1f} SL {sl:.1f} TP {tp:.1f} Risk ${pos_info['risk']:.2f}")
-    return {"ok": True, "strategy": strat_name, "price": price, "wave": wave, "dow4h": dow4h, "side": side, "entry": price, "sl": sl, "tp": tp, "msg": "opened"}
+    used.append(round(level,1)); state["used"] = used[-50:]; state["pending"] = None
+    pend_all[symbol_key] = state; save_pending(pend_all)
+    send_tele(f"📈 เปิด {side} {symbol_key.upper()} {strat_name}\nBOS Retest lvl {level:.1f}\nเข้า {price:.1f} SL {sl:.1f} TP {tp:.1f} Risk ${pos_info['risk']:.2f}")
+    return {"ok": True, "strategy": strat_name, "price": price, "wave": "BOS", "dow4h": dow4h, "side": side, "entry": price, "sl": sl, "tp": tp, "msg": "opened"}
 
 def parse_sym(s):
     s=(s or "").lower()
